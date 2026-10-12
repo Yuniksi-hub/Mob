@@ -9,7 +9,7 @@ import com.google.android.material.tabs.TabLayoutMediator
 
 class MainActivity : AppCompatActivity() {
 
-    private val tabTitles = arrayOf("Регистрация", "Правила", "Авторы", "Настройки")
+    private val tabTitles = arrayOf("Регистрация", "Правила", "Авторы", "Настройки", "Игра")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -24,12 +24,17 @@ class MainActivity : AppCompatActivity() {
                 0 -> RegistrationFragment()
                 1 -> RulesFragment()
                 2 -> AuthorsFragment()
-                else -> SettingsFragment()
+                3 -> SettingsFragment()
+                else -> GameFragment()
             }
         }
 
         TabLayoutMediator(tabLayout, viewPager) { tab, position ->
             tab.text = tabTitles[position]
         }.attach()
+    }
+
+    fun openTab(position: Int) {
+        findViewById<ViewPager2>(R.id.viewPager).currentItem = position
     }
 }
