@@ -18,6 +18,8 @@ class MainActivity : AppCompatActivity() {
         val viewPager = findViewById<ViewPager2>(R.id.viewPager)
         val tabLayout = findViewById<TabLayout>(R.id.tabLayout)
 
+        viewPager.offscreenPageLimit = tabTitles.size - 1
+
         viewPager.adapter = object : FragmentStateAdapter(this) {
             override fun getItemCount() = tabTitles.size
             override fun createFragment(position: Int) = when (position) {

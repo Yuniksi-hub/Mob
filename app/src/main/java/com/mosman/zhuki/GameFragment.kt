@@ -26,7 +26,9 @@ class GameFragment : Fragment(R.layout.fragment_game) {
 
     private var score = 0
     private var running = false
+    private var paused = false
     private var aliveInsects = 0
+    private var remainingMillis = 0L
 
     private var speed = 5
     private var maxInsects = 10
@@ -37,6 +39,7 @@ class GameFragment : Fragment(R.layout.fragment_game) {
     private var spawnRunnable: Runnable? = null
     private var bonusRunnable: Runnable? = null
     private var countDown: CountDownTimer? = null
+    private val animators = mutableSetOf<ValueAnimator>()
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -58,6 +61,39 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         }
     }
 
+    // ---------- ПАУЗА / ВОЗОБНОВЛЕНИЕ ----------
+
+    override fun onResume() {
+        super.onResume()
+        resumeGame()
+    }
+
+    override fun onPause() {
+        pauseGame()
+        super.onPause()
+    }
+
+    private fun pauseGame() {
+        if (!running || paused) return
+        paused = true
+        spawnRunnable?.let { handler.removeCallbacks(it) }
+        bonusRunnable?.let { handler.removeCallbacks(it) }
+        countDown?.cancel()
+        animators.forEach { it.pause() }
+        textTimer.text = "Пауза"
+    }
+
+    private fun resumeGame() {
+        if (!running || !paused) return
+        paused = false
+        startCountdown(remainingMillis)
+        scheduleSpawn(500L)
+        scheduleBonus(bonusIntervalSec * 1000L)
+        animators.forEach { it.resume() }
+    }
+
+    // ---------- РАУНД ----------
+
     private fun loadSettings() {
         val prefs = requireContext().getSharedPreferences(SettingsFragment.PREFS_NAME, Context.MODE_PRIVATE)
         speed = prefs.getInt(SettingsFragment.KEY_SPEED, 5)
@@ -70,29 +106,33 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         if (running) return
         loadSettings()
         running = true
+        paused = false
         score = 0
         aliveInsects = 0
         showScore()
-        textTimer.text = "Осталось: $roundSec сек"
         field.removeAllViews()
         buttonStart.isEnabled = false
         buttonStart.text = "Раунд идёт…"
+        startCountdown(roundSec * 1000L)
+        scheduleSpawn(500L)
+        scheduleBonus(bonusIntervalSec * 1000L)
+    }
 
-        countDown = object : CountDownTimer(roundSec * 1000L, 1000L) {
+    private fun startCountdown(millis: Long) {
+        countDown?.cancel()
+        countDown = object : CountDownTimer(millis, 1000L) {
             override fun onTick(millisUntilFinished: Long) {
+                remainingMillis = millisUntilFinished
                 textTimer.text = "Осталось: ${millisUntilFinished / 1000} сек"
             }
             override fun onFinish() = endRound()
         }.start()
-
-        scheduleSpawn(500L)
-        scheduleBonus(bonusIntervalSec * 1000L)
     }
 
     private fun scheduleSpawn(delay: Long) {
         val r = object : Runnable {
             override fun run() {
-                if (!running) return
+                if (!running || paused) return
                 if (aliveInsects < maxInsects) spawnInsect(InsectType.COMMON.random())
                 handler.postDelayed(this, Random.nextLong(250, 900))
             }
@@ -104,7 +144,7 @@ class GameFragment : Fragment(R.layout.fragment_game) {
     private fun scheduleBonus(delay: Long) {
         val r = object : Runnable {
             override fun run() {
-                if (!running) return
+                if (!running || paused) return
                 spawnInsect(InsectType.BONUS)
                 handler.postDelayed(this, bonusIntervalSec * 1000L)
             }
@@ -145,14 +185,17 @@ class GameFragment : Fragment(R.layout.fragment_game) {
                 override fun onAnimationRepeat(a: Animator) = Unit
                 override fun onAnimationCancel(a: Animator) = Unit
                 override fun onAnimationEnd(a: Animator) {
+                    animators.remove(a)
                     aliveInsects--
-                    if (insectView.tag == null) miss(type, insectView)
+                    if (running && insectView.tag == null) miss(type, insectView)
                     field.removeView(insectView)
                 }
             })
         }
+        animators.add(animator)
 
         insectView.setOnClickListener {
+            if (paused) return@setOnClickListener          // на паузе тапы не работают
             if (insectView.tag != null) return@setOnClickListener
             insectView.tag = "killed"
             animator.cancel()
@@ -169,19 +212,15 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         field.removeView(view)
     }
 
-    private fun miss(type: InsectType, view: View) {
-        if (type.penalty == 0) return
-        score -= type.penalty
-        showScore()
-
+    private fun floatText(text: String, at: View, color: Int) {
         val maxX = (field.width - dp(40)).toFloat().coerceAtLeast(0f)
         val maxY = (field.height - dp(40)).toFloat().coerceAtLeast(0f)
-        val px = view.translationX.coerceIn(0f, maxX)
-        val py = view.translationY.coerceIn(0f, maxY)
+        val px = at.translationX.coerceIn(0f, maxX)
+        val py = at.translationY.coerceIn(0f, maxY)
 
         val label = TextView(requireContext()).apply {
-            text = "−${type.penalty}"
-            setTextColor(0xFFD32F2F.toInt())
+            this.text = text
+            setTextColor(color)
             textSize = 18f
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -195,28 +234,20 @@ class GameFragment : Fragment(R.layout.fragment_game) {
             .setDuration(600).withEndAction { field.removeView(label) }
     }
 
-    private fun floatText(text: String, at: View, color: Int) {
-        val label = TextView(requireContext()).apply {
-            this.text = text
-            this.setTextColor(color)
-            textSize = 18f
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-        field.addView(label)
-        label.translationX = at.translationX
-        label.translationY = at.translationY
-        label.animate().alpha(0f).translationY(label.translationY - dp(40))
-            .setDuration(600).withEndAction { field.removeView(label) }
+    private fun miss(type: InsectType, view: View) {
+        if (type.penalty == 0) return
+        score -= type.penalty
+        showScore()
+        floatText("−${type.penalty}", view, 0xFFD32F2F.toInt())
     }
 
     private fun endRound() {
         running = false
+        paused = false
         spawnRunnable?.let { handler.removeCallbacks(it) }
         bonusRunnable?.let { handler.removeCallbacks(it) }
         countDown?.cancel()
+        animators.toList().forEach { it.cancel() }
         field.removeAllViews()
         aliveInsects = 0
         buttonStart.isEnabled = true
@@ -235,6 +266,8 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         spawnRunnable?.let { handler.removeCallbacks(it) }
         bonusRunnable?.let { handler.removeCallbacks(it) }
         countDown?.cancel()
+        animators.toList().forEach { it.cancel() }
+        animators.clear()
         super.onDestroyView()
     }
 
