@@ -17,6 +17,16 @@
             android:textStyle="bold"
             android:layout_marginBottom="12dp" />
 
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Игрок:" />
+
+        <Spinner
+            android:id="@+id/spinnerPlayer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+
         <!-- ФИО -->
         <EditText
             android:id="@+id/editFullName"
@@ -77,6 +87,12 @@
             android:layout_width="match_parent"
             android:layout_height="300dp" />
 
+        <Button
+            android:id="@+id/buttonSubmit"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Зарегистрировать" />
+
         <!-- Знак зодиака -->
         <ImageView
             android:id="@+id/imageZodiac"
@@ -84,12 +100,6 @@
             android:layout_height="120dp"
             android:layout_gravity="center_horizontal"
             android:contentDescription="Знак зодиака" />
-
-        <Button
-            android:id="@+id/buttonSubmit"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Зарегистрировать" />
 
         <TextView
             android:id="@+id/textResult"
