@@ -9,7 +9,7 @@ import com.google.android.material.tabs.TabLayoutMediator
 
 class MainActivity : AppCompatActivity() {
 
-    private val tabTitles = arrayOf("Регистрация", "Правила", "Авторы", "Настройки", "Игра")
+    private val tabTitles = arrayOf("Регистрация", "Правила", "Авторы", "Настройки", "Игра", "Рекорды")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -27,7 +27,8 @@ class MainActivity : AppCompatActivity() {
                 1 -> RulesFragment()
                 2 -> AuthorsFragment()
                 3 -> SettingsFragment()
-                else -> GameFragment()
+                4 -> GameFragment()
+                else -> RecordsFragment()
             }
         }
 
