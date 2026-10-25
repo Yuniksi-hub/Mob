@@ -35,11 +35,22 @@ interface AppDao {
     @Update
     suspend fun updatePlayer(player: PlayerEntity)
 
-    @Query("SELECT * FROM records ORDER BY score DESC")
-    fun allRecords(): Flow<List<RecordEntity>>
+    @Query("""
+        SELECT * FROM records
+        ORDER BY difficulty DESC, score DESC
+    """)
+    fun rankedRecords(): Flow<List<RecordEntity>>
+
+    @Query("""
+        UPDATE records SET score = :newScore WHERE playerName = :name AND :newScore > score
+    """)
+    suspend fun improveRecord(name: String, newScore: Int): Int
 
     @Insert
-    suspend fun insertRecord(record: RecordEntity): Long
+    suspend fun insertRecord(record: RecordEntity)
+
+    @Query("DELETE FROM records WHERE id = :id")
+    suspend fun deleteRecord(id: Int)
 }
 
 @Database(entities = [PlayerEntity::class, RecordEntity::class], version = 2, exportSchema = false)
@@ -56,6 +67,11 @@ abstract class AppDatabase : RoomDatabase() {
     }
 }
 
+suspend fun saveOrImprove(dao: AppDao, record: RecordEntity) {
+    if (dao.improveRecord(record.playerName, record.score) == 0) {
+        dao.insertRecord(record)
+    }
+}
 object Session {
     var currentPlayer: PlayerEntity? = null
 }
