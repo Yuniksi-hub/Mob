@@ -53,7 +53,8 @@ class RegistrationFragment : Fragment(R.layout.fragment_registration) {
                 names += list.map { it.fullName }
                 spinnerPlayer.adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_dropdown_item, names)
                 val idx = list.indexOfFirst { it.id == selectedId }
-                if (idx >= 0) spinnerPlayer.setSelection(idx + 1)
+                spinnerPlayer.setSelection(if (idx >= 0) idx + 1 else 0)
+                if (idx >= 0) spinnerPlayer.setSelection(idx)
             }
         }
 
@@ -124,6 +125,7 @@ class RegistrationFragment : Fragment(R.layout.fragment_registration) {
                 if (selectedId == 0) {
                     val id = dao.insertPlayer(entity).toInt()
                     Session.currentPlayer = entity.copy(id = id)
+                    selectedId = id
                 } else {
                     dao.updatePlayer(entity)
                     Session.currentPlayer = entity
