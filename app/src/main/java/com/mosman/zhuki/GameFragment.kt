@@ -302,7 +302,9 @@ class GameFragment : Fragment(R.layout.fragment_game) {
 
         val player = Session.currentPlayer
         viewLifecycleOwner.lifecycleScope.launch {
-            AppDatabase.get(requireContext()).dao().insertRecord(
+            val dao = AppDatabase.get(requireContext()).dao()
+            saveOrImprove(
+                dao,
                 RecordEntity(
                     playerName = player?.fullName ?: "Гость",
                     score = score,
