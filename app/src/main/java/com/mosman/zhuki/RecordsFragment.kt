@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.ListView
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
@@ -31,15 +32,37 @@ class RecordAdapter(context: Context, records: List<RecordEntity>) :
 
 class RecordsFragment : Fragment(R.layout.fragment_records) {
 
+    private lateinit var list: ListView
+    private var currentRecords: List<RecordEntity> = emptyList()
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        val list = view.findViewById<ListView>(R.id.listRecords)
+        list = view.findViewById(R.id.listRecords)
         val dao = AppDatabase.get(requireContext()).dao()
 
+        // живой список, уже отсортированный SQL'ем (сложность ↓, очки ↓)
         viewLifecycleOwner.lifecycleScope.launch {
-            dao.allRecords().collect { records ->
+            dao.rankedRecords().collect { records ->
+                currentRecords = records
                 list.adapter = RecordAdapter(requireContext(), records)
             }
+        }
+
+        // долгое нажатие — удалить свою запись
+        list.setOnItemLongClickListener { _, _, position, _ ->
+            val record = currentRecords[position]
+            val mine = Session.currentPlayer?.fullName == record.playerName
+            AlertDialog.Builder(requireContext())
+                .setTitle(if (mine) "Удалить свой рекорд?" else "Удалить чужой рекорд?")
+                .setMessage("${record.playerName}: ${record.score} очков (сложность ${record.difficulty})")
+                .setPositiveButton("Удалить") { _, _ ->
+                    viewLifecycleOwner.lifecycleScope.launch {
+                        dao.deleteRecord(record.id)
+                    }
+                }
+                .setNegativeButton("Отмена", null)
+                .show()
+            true
         }
     }
 }
