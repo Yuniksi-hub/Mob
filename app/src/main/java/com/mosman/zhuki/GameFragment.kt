@@ -1,8 +1,8 @@
 package com.mosman.zhuki
 
-import android.animation.Animator
-import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,10 +15,12 @@ import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
-import kotlin.math.round
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
-import kotlin.math.roundToInt
 
 class GameFragment : Fragment(R.layout.fragment_game) {
 
@@ -26,6 +28,7 @@ class GameFragment : Fragment(R.layout.fragment_game) {
     private lateinit var textScore: TextView
     private lateinit var textTimer: TextView
     private lateinit var buttonStart: Button
+    private lateinit var tilt: TiltManager
 
     private var score = 0
     private var running = false
@@ -39,20 +42,36 @@ class GameFragment : Fragment(R.layout.fragment_game) {
     private var bonusIntervalSec = 15
     private var roundSec = 120
 
+    private val handler = Handler(Looper.getMainLooper())
+    private var spawnRunnable: Runnable? = null
+    private var tickerRunnable: Runnable? = null
+    private var physicsRunnable: Runnable? = null
+    private var scoreLadybugRunnable: Runnable? = null
+    private var tiltLadybugRunnable: Runnable? = null
+
+    private var physicsActive = false
+    private var physicsUntil = 0L
+    private val bugs = mutableListOf<Bug>()
+
+    private class Bug(val view: ImageView, val type: InsectType) {
+        var x = 0f
+        var y = 0f
+        var vx = 0f
+        var vy = 0f
+        var targetX = 0f
+        var targetY = 0f
+        var amplitude = 0f
+        var wavePhase = 0f
+        val size get() = view.width.toFloat().coerceAtLeast(1f)
+    }
+
     private val difficulty get() = Session.currentPlayer?.difficulty ?: 1
     private val d get() = (difficulty - 1) / 9f
     private val rewardMult get() = 1f + d * 0.8f
     private val speedMult get() = 0.8f + d * 0.6f
     private val sizeMult get() = 1.2f - d * 0.5f
-    private val zigMult get() = 0.6f + d * 1.4f
     private val penaltyMult get() = 1f + d * 1f
     private val poisonChance get() = if (difficulty >= 4) d * 0.35f else 0f
-
-    private val handler = Handler(Looper.getMainLooper())
-    private var spawnRunnable: Runnable? = null
-    private var bonusRunnable: Runnable? = null
-    private var tickerRunnable: Runnable? = null
-    private val animators = mutableSetOf<ValueAnimator>()
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -60,6 +79,7 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         textScore = view.findViewById(R.id.textScore)
         textTimer = view.findViewById(R.id.textTimer)
         buttonStart = view.findViewById(R.id.buttonStart)
+        tilt = TiltManager(requireContext())
 
         buttonStart.setOnClickListener { startRound() }
 
@@ -74,25 +94,23 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         }
     }
 
-    // ---------- ПАУЗА / ВОЗОБНОВЛЕНИЕ ----------
-
     override fun onResume() {
         super.onResume()
+        tilt.register()
         resumeGame()
     }
 
     override fun onPause() {
         pauseGame()
+        tilt.unregister()
+        BugSound.stop()
         super.onPause()
     }
 
     private fun pauseGame() {
         if (!running || paused) return
         paused = true
-        spawnRunnable?.let { handler.removeCallbacks(it) }
-        bonusRunnable?.let { handler.removeCallbacks(it) }
-        tickerRunnable?.let { handler.removeCallbacks(it) }
-        animators.forEach { it.pause() }
+        stopAllSchedulers()
         textTimer.text = "Пауза"
     }
 
@@ -101,11 +119,9 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         paused = false
         scheduleTick()
         scheduleSpawn(500L)
-        scheduleBonus(bonusIntervalSec * 1000L)
-        animators.forEach { it.resume() }
+        scheduleBonuses()
+        startPhysicsLoop()
     }
-
-    // ---------- РАУНД ----------
 
     private fun loadSettings() {
         val prefs = requireContext().getSharedPreferences(SettingsFragment.PREFS_NAME, Context.MODE_PRIVATE)
@@ -120,9 +136,11 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         loadSettings()
         running = true
         paused = false
+        physicsActive = false
         score = 0
         combo = 0
         aliveInsects = 0
+        bugs.clear()
         showScore()
         field.removeAllViews()
         buttonStart.isEnabled = false
@@ -131,10 +149,12 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         showTimer()
         scheduleTick()
         scheduleSpawn(500L)
-        scheduleBonus(bonusIntervalSec * 1000L)
+        scheduleBonuses()
+        startPhysicsLoop()
     }
 
     private fun scheduleTick() {
+        cancelTicker()
         val r = object : Runnable {
             override fun run() {
                 if (!running || paused) return
@@ -153,11 +173,17 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         handler.postDelayed(r, 1000)
     }
 
+    private fun cancelTicker() {
+        tickerRunnable?.let { handler.removeCallbacks(it) }
+        tickerRunnable = null
+    }
+
     private fun showTimer() {
         textTimer.text = "Осталось: ${(remainingMillis + 999) / 1000} сек"
     }
 
     private fun scheduleSpawn(delay: Long) {
+        cancelSpawner()
         val r = object : Runnable {
             override fun run() {
                 if (!running || paused) return
@@ -169,26 +195,134 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         handler.postDelayed(r, delay)
     }
 
+    private fun cancelSpawner() {
+        spawnRunnable?.let { handler.removeCallbacks(it) }
+        spawnRunnable = null
+    }
+
     private fun pickCommon(): InsectType =
         if (Random.nextFloat() < poisonChance) InsectType.TOXIC else InsectType.COMMON.random()
 
-    private fun scheduleBonus(delay: Long) {
-        val r = object : Runnable {
+    private fun scheduleBonuses() {
+        cancelBonusSchedulers()
+
+        val rScore = object : Runnable {
             override fun run() {
                 if (!running || paused) return
-                spawnInsect(InsectType.BONUS)
+                spawnInsect(InsectType.LADYBUG_SCORE)
                 handler.postDelayed(this, bonusIntervalSec * 1000L)
             }
         }
-        bonusRunnable = r
-        handler.postDelayed(r, delay)
+        scoreLadybugRunnable = rScore
+        handler.postDelayed(rScore, bonusIntervalSec * 500L)
+
+        val rTilt = object : Runnable {
+            override fun run() {
+                if (!running || paused) return
+                if (!physicsActive) {
+                    spawnInsect(InsectType.TILT_BONUS)
+                }
+                handler.postDelayed(this, 15_000L)
+            }
+        }
+        tiltLadybugRunnable = rTilt
+        handler.postDelayed(rTilt, 15_000L)
+    }
+
+    private fun cancelBonusSchedulers() {
+        scoreLadybugRunnable?.let { handler.removeCallbacks(it) }
+        tiltLadybugRunnable?.let { handler.removeCallbacks(it) }
+        scoreLadybugRunnable = null
+        tiltLadybugRunnable = null
+    }
+
+    private fun stopAllSchedulers() {
+        cancelTicker()
+        cancelSpawner()
+        cancelBonusSchedulers()
+        stopPhysicsLoop()
+    }
+
+    private fun startPhysicsLoop() {
+        if (physicsRunnable != null) return
+        val r = object : Runnable {
+            override fun run() {
+                if (!running || paused) return
+                stepBugs()
+                handler.postDelayed(this, 16)
+            }
+        }
+        physicsRunnable = r
+        handler.postDelayed(r, 16)
+    }
+
+    private fun stopPhysicsLoop() {
+        physicsRunnable?.let { handler.removeCallbacks(it) }
+        physicsRunnable = null
+    }
+
+    private fun stepBugs() {
+        val w = field.width.toFloat()
+        val h = field.height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val dt = 16f
+        val gravityPx = 0.004f
+        val now = System.currentTimeMillis()
+
+        if (physicsActive && now >= physicsUntil) {
+            physicsActive = false
+            BugSound.stop()
+            if (running && !paused) showTimer()
+        }
+
+        val iter = bugs.iterator()
+        while (iter.hasNext()) {
+            val b = iter.next()
+
+            if (physicsActive) {
+                b.vx += tilt.tiltX * gravityPx * dt
+                b.vy += tilt.tiltY * gravityPx * dt
+                b.x += b.vx * dt
+                b.y += b.vy * dt
+                if (b.x < 0f) { b.x = 0f; b.vx = abs(b.vx) * 0.85f }
+                if (b.y < 0f) { b.y = 0f; b.vy = abs(b.vy) * 0.85f }
+                if (b.x + b.size > w) { b.x = w - b.size; b.vx = -abs(b.vx) * 0.85f }
+                if (b.y + b.size > h) { b.y = h - b.size; b.vy = -abs(b.vy) * 0.85f }
+                b.view.translationX = b.x
+                b.view.translationY = b.y
+            } else {
+                b.wavePhase += hypot(b.vx, b.vy) * dt / 30f
+                b.x += b.vx * dt
+                b.y += b.vy * dt
+                if (b.type.zigzag) {
+                    val perpX = -b.vy
+                    val perpY = b.vx
+                    b.view.translationX = b.x + perpX * sin(b.wavePhase.toDouble()).toFloat() * b.amplitude
+                    b.view.translationY = b.y + perpY * sin(b.wavePhase.toDouble()).toFloat() * b.amplitude
+                } else {
+                    b.view.translationX = b.x
+                    b.view.translationY = b.y
+                }
+                val offscreen = b.x < -b.size || b.x > w || b.y < -b.size || b.y > h
+                if (offscreen) {
+                    val harmless = b.type.toxic || b.type === InsectType.LADYBUG_SCORE || b.type === InsectType.TILT_BONUS
+                    if (!harmless) miss(b.type, b.view)
+                    field.removeView(b.view)
+                    iter.remove()
+                    aliveInsects--
+                }
+            }
+        }
     }
 
     private fun spawnInsect(type: InsectType) {
         val size = dp((type.sizeDp * sizeMult).roundToInt())
         val insectView = ImageView(requireContext()).apply {
             setImageResource(drawableRes(type.image))
-            if (type.toxic) setColorFilter(0xCC9C27B0.toInt())
+            when {
+                type.toxic -> setColorFilter(toxicFilter())
+                type === InsectType.TILT_BONUS -> setColorFilter(goldenFilter())
+            }
             layoutParams = FrameLayout.LayoutParams(size, size)
         }
         field.addView(insectView)
@@ -196,65 +330,85 @@ class GameFragment : Fragment(R.layout.fragment_game) {
 
         val fieldW = field.width.toFloat()
         val fieldH = field.height.toFloat()
-        if (fieldW <= 0f || fieldH <= 0f) { field.removeView(insectView); aliveInsects--; return }
-
-        val fromLeft = Random.nextBoolean()
-        val startX = if (fromLeft) -size.toFloat() else fieldW
-        val endX = if (fromLeft) fieldW else -size.toFloat()
-        val baseY = Random.nextFloat() * maxOf(fieldH - size, 1f)
-        val amplitude = size * zigMult
-
-        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = (type.baseDurationMs * 5 / speed / speedMult).toLong()
-            addUpdateListener { a ->
-                val t = a.animatedFraction
-                insectView.translationX = startX + (endX - startX) * t
-                insectView.translationY =
-                    baseY + if (type.zigzag) (sin(t * Math.PI * 3) * amplitude).toFloat() else 0f
-            }
-            addListener(object : Animator.AnimatorListener {
-                override fun onAnimationStart(a: Animator) = Unit
-                override fun onAnimationRepeat(a: Animator) = Unit
-                override fun onAnimationCancel(a: Animator) = Unit
-                override fun onAnimationEnd(a: Animator) {
-                    animators.remove(a)
-                    aliveInsects--
-                    if (running && insectView.tag == null) miss(type, insectView)
-                    field.removeView(insectView)
-                }
-            })
+        if (fieldW <= 0f || fieldH <= 0f) {
+            field.removeView(insectView)
+            aliveInsects--
+            return
         }
-        animators.add(animator)
+
+        val bug = Bug(insectView, type)
+
+        // старт в случайной точке внутри поля
+        bug.x = Random.nextFloat() * maxOf(fieldW - size, 1f)
+        bug.y = Random.nextFloat() * maxOf(fieldH - size, 1f)
+
+        // цель — случайная точка на краю поля
+        val edge = Random.nextInt(4)
+        bug.targetX = when (edge) {
+            0 -> Random.nextFloat() * fieldW   // верхний край
+            1 -> Random.nextFloat() * fieldW   // нижний
+            2 -> 0f                            // левый
+            else -> fieldW                     // правый
+        }
+        bug.targetY = when (edge) {
+            0 -> 0f
+            1 -> fieldH
+            2 -> Random.nextFloat() * fieldH
+            else -> Random.nextFloat() * fieldH
+        }
+
+        val dx = bug.targetX - bug.x
+        val dy = bug.targetY - bug.y
+        val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1f)
+
+        // индивидуальная скорость вида × глобальные множители × небольшой разброс
+        val v = type.baseSpeed * (speed / 5f) * speedMult * Random.nextFloat().coerceAtLeast(0.7f)
+        bug.vx = dx / dist * v
+        bug.vy = dy / dist * v
+
+        if (type.zigzag) {
+            bug.amplitude = size * 1.2f
+            bug.wavePhase = Random.nextFloat() * Math.PI.toFloat()
+        }
 
         insectView.setOnClickListener {
             if (paused) return@setOnClickListener
-            if (insectView.tag != null) return@setOnClickListener
-            insectView.tag = "killed"
-            animator.cancel()
             kill(type, insectView)
+            bugs.removeAll { it.view === insectView }
+            field.removeView(insectView)
+            aliveInsects--
         }
-        animator.start()
+        bugs.add(bug)
+        startPhysicsLoop()
     }
 
     private fun kill(type: InsectType, view: View) {
-        if (type.toxic) {
-            combo = 0
-            score += type.points
-            showScore()
-            floatText(type.points.toString(), view, 0xFFD32F2F.toInt())
-            field.removeView(view)
-            return
+        when (type) {
+            InsectType.TILT_BONUS -> activateTiltMode()
+            InsectType.LADYBUG_SCORE -> {
+                val pts = earnedPoints(type)
+                combo++
+                score += pts
+                showScore()
+                floatText("+$pts", view, 0xFFFFD700.toInt())
+            }
+            InsectType.TOXIC -> {
+                combo = 0
+                score += type.points
+                showScore()
+                floatText(type.points.toString(), view, 0xFFD32F2F.toInt())
+            }
+            else -> {
+                val pts = earnedPoints(type)
+                combo++
+                score += pts
+                showScore()
+                floatText("+$pts", view, 0xFF388E3C.toInt())
+            }
         }
-        val pts = earnedPoints(type)
-        combo++
-        score += pts
-        showScore()
-        floatText("+$pts", view, 0xFF388E3C.toInt())
-        field.removeView(view)
     }
 
     private fun miss(type: InsectType, view: View) {
-        if (type.toxic) return
         combo = 0
         val pen = (type.penalty * penaltyMult).roundToInt()
         if (pen == 0) return
@@ -264,36 +418,22 @@ class GameFragment : Fragment(R.layout.fragment_game) {
     }
 
     private fun earnedPoints(type: InsectType): Int =
-        round(type.points * rewardMult * (1f + minOf(combo, 10) * 0.1f)).toInt()
+        kotlin.math.round(type.points * rewardMult * (1f + minOf(combo, 10) * 0.1f)).toInt()
 
-    private fun floatText(text: String, at: View, color: Int) {
-        val maxX = (field.width - dp(40)).toFloat().coerceAtLeast(0f)
-        val maxY = (field.height - dp(40)).toFloat().coerceAtLeast(0f)
-        val px = at.translationX.coerceIn(0f, maxX)
-        val py = at.translationY.coerceIn(0f, maxY)
-        val label = TextView(requireContext()).apply {
-            this.text = text
-            setTextColor(color)
-            textSize = 18f
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-        field.addView(label)
-        label.translationX = px
-        label.translationY = py
-        label.animate().alpha(0f).translationY(py - dp(40))
-            .setDuration(600).withEndAction { field.removeView(label) }
+    private fun activateTiltMode() {
+        physicsActive = true
+        physicsUntil = System.currentTimeMillis() + 15_000L
+        textTimer.text = "Наклон активен! 15 сек"
+        BugSound.startScream(requireContext())
     }
 
     private fun endRound() {
         running = false
         paused = false
-        spawnRunnable?.let { handler.removeCallbacks(it) }
-        bonusRunnable?.let { handler.removeCallbacks(it) }
-        tickerRunnable?.let { handler.removeCallbacks(it) }
-        animators.toList().forEach { it.cancel() }
+        physicsActive = false
+        stopAllSchedulers()
+        BugSound.stop()
+        bugs.clear()
         field.removeAllViews()
         aliveInsects = 0
         buttonStart.isEnabled = true
@@ -324,17 +464,55 @@ class GameFragment : Fragment(R.layout.fragment_game) {
 
     override fun onDestroyView() {
         running = false
-        spawnRunnable?.let { handler.removeCallbacks(it) }
-        bonusRunnable?.let { handler.removeCallbacks(it) }
-        tickerRunnable?.let { handler.removeCallbacks(it) }
-        animators.toList().forEach { it.cancel() }
-        animators.clear()
+        stopAllSchedulers()
+        BugSound.stop()
+        bugs.clear()
         super.onDestroyView()
     }
 
     private fun showScore() {
         textScore.text = if (combo > 1) "Очки: $score | комбо: $combo" else "Очки: $score"
     }
+
+    private fun floatText(text: String, at: View, color: Int) {
+        val maxX = (field.width - dp(40)).toFloat().coerceAtLeast(0f)
+        val maxY = (field.height - dp(40)).toFloat().coerceAtLeast(0f)
+        val px = at.translationX.coerceIn(0f, maxX)
+        val py = at.translationY.coerceIn(0f, maxY)
+        val label = TextView(requireContext()).apply {
+            this.text = text
+            setTextColor(color)
+            textSize = 18f
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        field.addView(label)
+        label.translationX = px
+        label.translationY = py
+        label.animate().alpha(0f).translationY(py - dp(40))
+            .setDuration(600).withEndAction { field.removeView(label) }
+    }
+
+    private fun goldenFilter(): ColorMatrixColorFilter = ColorMatrixColorFilter(ColorMatrix().apply {
+        setSaturation(0f)
+        postConcat(ColorMatrix(floatArrayOf(
+            1.2f, 0f, 0f, 0f, 40f,
+            0f, 1.0f, 0f, 0f, 20f,
+            0f, 0f, 0.2f, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f
+        )))
+    })
+
+    private fun toxicFilter(): ColorMatrixColorFilter = ColorMatrixColorFilter(ColorMatrix().apply {
+        postConcat(ColorMatrix(floatArrayOf(
+            0.9f, 0f, 0f, 0f, 30f,
+            0f, 0.3f, 0f, 0f, 0f,
+            0f, 0f, 1.1f, 0f, 30f,
+            0f, 0f, 0f, 1f, 0f
+        )))
+    })
 
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
