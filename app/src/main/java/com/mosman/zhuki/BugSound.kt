@@ -48,15 +48,12 @@ object BugSound {
                 while (playing && !Thread.currentThread().isInterrupted) {
                     for (i in buf.indices) {
                         if (!playing) break
-
                         freq += Random.nextDouble(-2.0, 2.0)
                         freq = freq.coerceIn(70.0, 160.0)
                         phase += 2 * PI * freq / sr
-
                         val v = sin(phase) * 0.6 + sin(phase * 2) * 0.25 + sin(phase * 3.7) * 0.15
                         buf[i] = (v * Short.MAX_VALUE * 0.35).toInt().toShort()
                     }
-
                     if (playing) {
                         try {
                             t.write(buf, 0, buf.size)
@@ -78,9 +75,7 @@ object BugSound {
             }
 
             t.play()
-
         } catch (e: Exception) {
-            e.printStackTrace()
             playing = false
             track = null
             thread = null
@@ -89,14 +84,10 @@ object BugSound {
 
     fun stop() {
         playing = false
-
         thread?.let { th ->
-            try {
-                th.join(500)
-            } catch (_: InterruptedException) {}
+            try { th.join(500) } catch (_: InterruptedException) {}
         }
         thread = null
-
         track?.let { t ->
             try {
                 if (t.playState == AudioTrack.PLAYSTATE_PLAYING) t.stop()

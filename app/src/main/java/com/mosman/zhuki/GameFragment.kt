@@ -15,8 +15,8 @@ import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
+import org.koin.androidx.viewmodel.ext.android.viewModel
 import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -30,12 +30,13 @@ class GameFragment : Fragment(R.layout.fragment_game) {
     private lateinit var buttonStart: Button
     private lateinit var tilt: TiltManager
 
-    private var score = 0
+    private val viewModel: GameViewModel by viewModel()
+
     private var running = false
     private var paused = false
     private var aliveInsects = 0
-    private var combo = 0
     private var remainingMillis = 0L
+    private var goldRate = 7500.0
 
     private var speed = 5
     private var maxInsects = 10
@@ -58,8 +59,6 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         var y = 0f
         var vx = 0f
         var vy = 0f
-        var targetX = 0f
-        var targetY = 0f
         var amplitude = 0f
         var wavePhase = 0f
         val size get() = view.width.toFloat().coerceAtLeast(1f)
@@ -92,6 +91,7 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         view.findViewById<Button>(R.id.buttonToRules).setOnClickListener {
             (requireActivity() as MainActivity).openTab(1)
         }
+        showScore()
     }
 
     override fun onResume() {
@@ -137,8 +137,9 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         running = true
         paused = false
         physicsActive = false
-        score = 0
-        combo = 0
+        viewModel.score = 0
+        viewModel.combo = 0
+        viewModel.isRoundActive = true
         aliveInsects = 0
         bugs.clear()
         showScore()
@@ -147,6 +148,10 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         buttonStart.text = "Раунд идёт…"
         remainingMillis = roundSec * 1000L
         showTimer()
+
+        viewModel.loadGoldRate()
+        goldRate = viewModel.goldRate
+
         scheduleTick()
         scheduleSpawn(500L)
         scheduleBonuses()
@@ -210,23 +215,21 @@ class GameFragment : Fragment(R.layout.fragment_game) {
             override fun run() {
                 if (!running || paused) return
                 spawnInsect(InsectType.LADYBUG_SCORE)
-                handler.postDelayed(this, bonusIntervalSec * 1000L)
+                handler.postDelayed(this, 20_000L)
             }
         }
         scoreLadybugRunnable = rScore
-        handler.postDelayed(rScore, bonusIntervalSec * 500L)
+        handler.postDelayed(rScore, 10_000L)
 
         val rTilt = object : Runnable {
             override fun run() {
                 if (!running || paused) return
-                if (!physicsActive) {
-                    spawnInsect(InsectType.TILT_BONUS)
-                }
-                handler.postDelayed(this, 15_000L)
+                if (!physicsActive) spawnInsect(InsectType.TILT_BONUS)
+                handler.postDelayed(this, bonusIntervalSec * 1000L)
             }
         }
         tiltLadybugRunnable = rTilt
-        handler.postDelayed(rTilt, 15_000L)
+        handler.postDelayed(rTilt, bonusIntervalSec * 1000L)
     }
 
     private fun cancelBonusSchedulers() {
@@ -303,9 +306,8 @@ class GameFragment : Fragment(R.layout.fragment_game) {
                     b.view.translationX = b.x
                     b.view.translationY = b.y
                 }
-                val offscreen = b.x < -b.size || b.x > w || b.y < -b.size || b.y > h
-                if (offscreen) {
-                    val harmless = b.type.toxic || b.type === InsectType.LADYBUG_SCORE || b.type === InsectType.TILT_BONUS
+                if (b.x < -b.size || b.x > w || b.y < -b.size || b.y > h) {
+                    val harmless = b.type.toxic || b.type.tiltBonus || b.type === InsectType.LADYBUG_SCORE
                     if (!harmless) miss(b.type, b.view)
                     field.removeView(b.view)
                     iter.remove()
@@ -321,7 +323,7 @@ class GameFragment : Fragment(R.layout.fragment_game) {
             setImageResource(drawableRes(type.image))
             when {
                 type.toxic -> setColorFilter(toxicFilter())
-                type === InsectType.TILT_BONUS -> setColorFilter(goldenFilter())
+                type.tiltBonus -> setColorFilter(goldenFilter())
             }
             layoutParams = FrameLayout.LayoutParams(size, size)
         }
@@ -337,31 +339,26 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         }
 
         val bug = Bug(insectView, type)
-
-        // старт в случайной точке внутри поля
         bug.x = Random.nextFloat() * maxOf(fieldW - size, 1f)
         bug.y = Random.nextFloat() * maxOf(fieldH - size, 1f)
 
-        // цель — случайная точка на краю поля
         val edge = Random.nextInt(4)
-        bug.targetX = when (edge) {
-            0 -> Random.nextFloat() * fieldW   // верхний край
-            1 -> Random.nextFloat() * fieldW   // нижний
-            2 -> 0f                            // левый
-            else -> fieldW                     // правый
+        val targetX = when (edge) {
+            0 -> Random.nextFloat() * fieldW
+            1 -> Random.nextFloat() * fieldW
+            2 -> 0f
+            else -> fieldW
         }
-        bug.targetY = when (edge) {
+        val targetY = when (edge) {
             0 -> 0f
             1 -> fieldH
             2 -> Random.nextFloat() * fieldH
             else -> Random.nextFloat() * fieldH
         }
 
-        val dx = bug.targetX - bug.x
-        val dy = bug.targetY - bug.y
+        val dx = targetX - bug.x
+        val dy = targetY - bug.y
         val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1f)
-
-        // индивидуальная скорость вида × глобальные множители × небольшой разброс
         val v = type.baseSpeed * (speed / 5f) * speedMult * Random.nextFloat().coerceAtLeast(0.7f)
         bug.vx = dx / dist * v
         bug.vy = dy / dist * v
@@ -379,29 +376,28 @@ class GameFragment : Fragment(R.layout.fragment_game) {
             aliveInsects--
         }
         bugs.add(bug)
-        startPhysicsLoop()
     }
 
     private fun kill(type: InsectType, view: View) {
-        when (type) {
-            InsectType.TILT_BONUS -> activateTiltMode()
-            InsectType.LADYBUG_SCORE -> {
-                val pts = earnedPoints(type)
-                combo++
-                score += pts
+        when {
+            type.tiltBonus -> activateTiltMode()
+            type === InsectType.LADYBUG_SCORE -> {
+                val pts = goldPoints()
+                viewModel.combo++
+                viewModel.score += pts
                 showScore()
-                floatText("+$pts", view, 0xFFFFD700.toInt())
+                floatText("+$pts", view, 0xFFFF6B00.toInt())
             }
-            InsectType.TOXIC -> {
-                combo = 0
-                score += type.points
+            type.toxic -> {
+                viewModel.combo = 0
+                viewModel.score += type.points
                 showScore()
                 floatText(type.points.toString(), view, 0xFFD32F2F.toInt())
             }
             else -> {
                 val pts = earnedPoints(type)
-                combo++
-                score += pts
+                viewModel.combo++
+                viewModel.score += pts
                 showScore()
                 floatText("+$pts", view, 0xFF388E3C.toInt())
             }
@@ -409,16 +405,22 @@ class GameFragment : Fragment(R.layout.fragment_game) {
     }
 
     private fun miss(type: InsectType, view: View) {
-        combo = 0
+        if (type.toxic || type.tiltBonus || type === InsectType.LADYBUG_SCORE) return
+        viewModel.combo = 0
         val pen = (type.penalty * penaltyMult).roundToInt()
         if (pen == 0) return
-        score -= pen
+        viewModel.score -= pen
         showScore()
         floatText("−$pen", view, 0xFFD32F2F.toInt())
     }
 
     private fun earnedPoints(type: InsectType): Int =
-        kotlin.math.round(type.points * rewardMult * (1f + minOf(combo, 10) * 0.1f)).toInt()
+        kotlin.math.round(type.points * rewardMult * (1f + minOf(viewModel.combo, 10) * 0.1f)).toInt()
+
+    private fun goldPoints(): Int {
+        val base = (goldRate / 100.0).toInt().coerceAtLeast(1)
+        return kotlin.math.round(base * rewardMult * (1f + minOf(viewModel.combo, 10) * 0.1f)).toInt()
+    }
 
     private fun activateTiltMode() {
         physicsActive = true
@@ -431,6 +433,7 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         running = false
         paused = false
         physicsActive = false
+        viewModel.isRoundActive = false
         stopAllSchedulers()
         BugSound.stop()
         bugs.clear()
@@ -447,7 +450,7 @@ class GameFragment : Fragment(R.layout.fragment_game) {
                 dao,
                 RecordEntity(
                     playerName = player?.fullName ?: "Гость",
-                    score = score,
+                    score = viewModel.score,
                     difficulty = player?.difficulty ?: 1,
                     dateMillis = System.currentTimeMillis()
                 )
@@ -456,7 +459,7 @@ class GameFragment : Fragment(R.layout.fragment_game) {
 
         AlertDialog.Builder(requireContext())
             .setTitle("Раунд окончен")
-            .setMessage("Твой результат: $score очков")
+            .setMessage("Твой результат: ${viewModel.score} очков")
             .setPositiveButton("Ещё раз") { _, _ -> startRound() }
             .setNegativeButton("Закрыть", null)
             .show()
@@ -471,7 +474,10 @@ class GameFragment : Fragment(R.layout.fragment_game) {
     }
 
     private fun showScore() {
-        textScore.text = if (combo > 1) "Очки: $score | комбо: $combo" else "Очки: $score"
+        textScore.text = if (viewModel.combo > 1)
+            "Очки: ${viewModel.score} | комбо: ${viewModel.combo}"
+        else
+            "Очки: ${viewModel.score}"
     }
 
     private fun floatText(text: String, at: View, color: Int) {
