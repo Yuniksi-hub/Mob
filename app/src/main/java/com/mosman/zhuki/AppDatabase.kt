@@ -35,22 +35,33 @@ interface AppDao {
     @Update
     suspend fun updatePlayer(player: PlayerEntity)
 
-    @Query("""
-        SELECT * FROM records
-        ORDER BY difficulty DESC, score DESC
-    """)
+    @Query("SELECT * FROM records ORDER BY difficulty DESC, score DESC")
     fun rankedRecords(): Flow<List<RecordEntity>>
 
-    @Query("""
-        UPDATE records SET score = :newScore WHERE playerName = :name AND :newScore > score
-    """)
-    suspend fun improveRecord(name: String, newScore: Int): Int
+    @Query("SELECT * FROM records WHERE playerName = :name LIMIT 1")
+    suspend fun recordByName(name: String): RecordEntity?
 
     @Insert
     suspend fun insertRecord(record: RecordEntity)
 
+    @Update
+    suspend fun updateRecord(record: RecordEntity)
+
     @Query("DELETE FROM records WHERE id = :id")
     suspend fun deleteRecord(id: Int)
+
+    @Query("""
+        DELETE FROM records WHERE EXISTS (
+            SELECT 1 FROM records AS r2
+            WHERE r2.playerName = records.playerName
+              AND (
+                  r2.difficulty > records.difficulty
+                  OR (r2.difficulty = records.difficulty AND r2.score > records.score)
+                  OR (r2.difficulty = records.difficulty AND r2.score = records.score AND r2.id < records.id)
+              )
+        )
+    """)
+    suspend fun deleteWorseDuplicates()
 }
 
 @Database(entities = [PlayerEntity::class, RecordEntity::class], version = 2, exportSchema = false)
@@ -68,10 +79,16 @@ abstract class AppDatabase : RoomDatabase() {
 }
 
 suspend fun saveOrImprove(dao: AppDao, record: RecordEntity) {
-    if (dao.improveRecord(record.playerName, record.score) == 0) {
+    val old = dao.recordByName(record.playerName)
+    if (old == null) {
         dao.insertRecord(record)
+        return
     }
+    val better = record.difficulty > old.difficulty ||
+            (record.difficulty == old.difficulty && record.score > old.score)
+    if (better) dao.updateRecord(record.copy(id = old.id))
 }
+
 object Session {
     var currentPlayer: PlayerEntity? = null
 }

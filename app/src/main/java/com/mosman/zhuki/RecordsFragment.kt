@@ -40,25 +40,21 @@ class RecordsFragment : Fragment(R.layout.fragment_records) {
         list = view.findViewById(R.id.listRecords)
         val dao = AppDatabase.get(requireContext()).dao()
 
-        // живой список, уже отсортированный SQL'ем (сложность ↓, очки ↓)
         viewLifecycleOwner.lifecycleScope.launch {
+            dao.deleteWorseDuplicates()
             dao.rankedRecords().collect { records ->
                 currentRecords = records
                 list.adapter = RecordAdapter(requireContext(), records)
             }
         }
 
-        // долгое нажатие — удалить свою запись
         list.setOnItemLongClickListener { _, _, position, _ ->
             val record = currentRecords[position]
-            val mine = Session.currentPlayer?.fullName == record.playerName
             AlertDialog.Builder(requireContext())
-                .setTitle(if (mine) "Удалить свой рекорд?" else "Удалить чужой рекорд?")
+                .setTitle("Удалить рекорд?")
                 .setMessage("${record.playerName}: ${record.score} очков (сложность ${record.difficulty})")
                 .setPositiveButton("Удалить") { _, _ ->
-                    viewLifecycleOwner.lifecycleScope.launch {
-                        dao.deleteRecord(record.id)
-                    }
+                    viewLifecycleOwner.lifecycleScope.launch { dao.deleteRecord(record.id) }
                 }
                 .setNegativeButton("Отмена", null)
                 .show()
