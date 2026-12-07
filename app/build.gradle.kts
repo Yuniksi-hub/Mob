@@ -53,4 +53,8 @@ dependencies {
 
     implementation("io.insert-koin:koin-android:3.5.6")
     implementation("androidx.work:work-runtime-ktx:2.9.1")
+
+    testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.espresso.core)
 }
