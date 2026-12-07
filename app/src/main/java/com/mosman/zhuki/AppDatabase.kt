@@ -2,6 +2,8 @@ package com.mosman.zhuki
 
 import android.content.Context
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "players")
@@ -23,6 +25,28 @@ data class RecordEntity(
     val difficulty: Int,
     val dateMillis: Long
 )
+
+@Entity(tableName = "challenges")
+data class ChallengeRecord(
+    @PrimaryKey val dateKey: Int,
+    val completedAt: Long,
+    val targetName: String,
+    val targetCount: Int,
+    val ruleId: Int
+)
+
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS challenges (" +
+                    "dateKey INTEGER PRIMARY KEY NOT NULL, " +
+                    "completedAt INTEGER NOT NULL, " +
+                    "targetName TEXT NOT NULL, " +
+                    "targetCount INTEGER NOT NULL, " +
+                    "ruleId INTEGER NOT NULL)"
+        )
+    }
+}
 
 @Dao
 interface AppDao {
@@ -62,9 +86,25 @@ interface AppDao {
         )
     """)
     suspend fun deleteWorseDuplicates()
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertChallenge(rec: ChallengeRecord)
+
+    @Query("SELECT * FROM challenges WHERE dateKey = :key")
+    suspend fun challengeByDate(key: Int): ChallengeRecord?
+
+    @Query("SELECT completedAt FROM challenges")
+    suspend fun challengeCompletedAt(): List<Long>
+
+    @Query("SELECT COUNT(*) FROM challenges")
+    suspend fun challengesDone(): Int
 }
 
-@Database(entities = [PlayerEntity::class, RecordEntity::class], version = 2, exportSchema = false)
+@Database(
+    entities = [PlayerEntity::class, RecordEntity::class, ChallengeRecord::class],
+    version = 3,
+    exportSchema = false
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): AppDao
 
@@ -72,6 +112,7 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile private var instance: AppDatabase? = null
         fun get(context: Context): AppDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "zhuki.db")
+                .addMigrations(MIGRATION_2_3)
                 .fallbackToDestructiveMigration()
                 .build().also { instance = it }
         }
