@@ -16,6 +16,7 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import org.koin.androidx.viewmodel.ext.android.viewModel
+import java.util.Calendar
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -27,6 +28,7 @@ class GameFragment : Fragment(R.layout.fragment_game) {
     private lateinit var field: FrameLayout
     private lateinit var textScore: TextView
     private lateinit var textTimer: TextView
+    private lateinit var textChallenge: TextView
     private lateinit var buttonStart: Button
     private lateinit var tilt: TiltManager
 
@@ -42,6 +44,13 @@ class GameFragment : Fragment(R.layout.fragment_game) {
     private var maxInsects = 10
     private var bonusIntervalSec = 15
     private var roundSec = 120
+
+    private lateinit var challenge: DailyChallenge
+    private lateinit var tracker: ChallengeTracker
+    private var challengeDone = false
+    private var shieldUsed = false
+    private var historyCount = 0
+    private var historyStreak = 0
 
     private val handler = Handler(Looper.getMainLooper())
     private var spawnRunnable: Runnable? = null
@@ -67,18 +76,39 @@ class GameFragment : Fragment(R.layout.fragment_game) {
     private val difficulty get() = Session.currentPlayer?.difficulty ?: 1
     private val d get() = (difficulty - 1) / 9f
     private val rewardMult get() = 1f + d * 0.8f
-    private val speedMult get() = 0.8f + d * 0.6f
     private val sizeMult get() = 1.2f - d * 0.5f
     private val penaltyMult get() = 1f + d * 1f
     private val poisonChance get() = if (difficulty >= 4) d * 0.35f else 0f
+
+    private val boosted get() = challengeDone
+    private val ruleFast get() = ::challenge.isInitialized && challenge.ruleId == DailyChallenge.RULE_FAST_POINTS
+    private val speedMult get() = (0.8f + d * 0.6f) * if (ruleFast) 1.2f else 1f
+    private val pointsMult get() = if (ruleFast) 1.2f else 1f
+    private val ladyRain get() = ::challenge.isInitialized && challenge.ruleId == DailyChallenge.RULE_LADY_RAIN
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         field = view.findViewById(R.id.gameField)
         textScore = view.findViewById(R.id.textScore)
         textTimer = view.findViewById(R.id.textTimer)
+        textChallenge = view.findViewById(R.id.textChallenge)
         buttonStart = view.findViewById(R.id.buttonStart)
         tilt = TiltManager(requireContext())
+
+        val cal = Calendar.getInstance()
+        challenge = DailyChallenge.forDate(
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH)
+        )
+        tracker = ChallengeTracker(challenge)
+
+        viewLifecycleOwner.lifecycleScope.launch {
+            val dao = AppDatabase.get(requireContext()).dao()
+            challengeDone = dao.challengeByDate(challenge.dateKey) != null
+            reloadHistory(dao)
+            updateChallengeText()
+        }
 
         buttonStart.setOnClickListener { startRound() }
 
@@ -91,7 +121,25 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         view.findViewById<Button>(R.id.buttonToRules).setOnClickListener {
             (requireActivity() as MainActivity).openTab(1)
         }
+        updateChallengeText()
         showScore()
+    }
+
+    private suspend fun reloadHistory(dao: AppDao) {
+        historyCount = dao.challengesDone()
+        val days = dao.challengeCompletedAt().map { it / 86_400_000L }.toSet()
+        historyStreak = DailyChallenge.streakDays(days, System.currentTimeMillis() / 86_400_000L)
+    }
+
+    private fun updateChallengeText() {
+        if (!::challenge.isInitialized) return
+        textChallenge.text = buildString {
+            append("Испытание дня: ${challenge.targetType.name} ×${challenge.targetCount} ")
+            append("(${tracker.progress}/${challenge.targetCount})\n")
+            append("Правило: ${challenge.ruleText}\n")
+            append(if (challengeDone) "Выполнено! Награда активна: усиленное комбо" else challenge.rewardText)
+            append("\nИстория: $historyCount дн., серия $historyStreak")
+        }
     }
 
     override fun onResume() {
@@ -137,6 +185,7 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         running = true
         paused = false
         physicsActive = false
+        shieldUsed = false
         viewModel.score = 0
         viewModel.combo = 0
         viewModel.isRoundActive = true
@@ -210,26 +259,28 @@ class GameFragment : Fragment(R.layout.fragment_game) {
 
     private fun scheduleBonuses() {
         cancelBonusSchedulers()
+        val scoreInterval = if (ladyRain) 10_000L else 20_000L
+        val tiltInterval = if (ladyRain) bonusIntervalSec * 500L else bonusIntervalSec * 1000L
 
         val rScore = object : Runnable {
             override fun run() {
                 if (!running || paused) return
                 spawnInsect(InsectType.LADYBUG_SCORE)
-                handler.postDelayed(this, 20_000L)
+                handler.postDelayed(this, scoreInterval)
             }
         }
         scoreLadybugRunnable = rScore
-        handler.postDelayed(rScore, 10_000L)
+        handler.postDelayed(rScore, scoreInterval / 2)
 
         val rTilt = object : Runnable {
             override fun run() {
                 if (!running || paused) return
                 if (!physicsActive) spawnInsect(InsectType.TILT_BONUS)
-                handler.postDelayed(this, bonusIntervalSec * 1000L)
+                handler.postDelayed(this, tiltInterval)
             }
         }
         tiltLadybugRunnable = rTilt
-        handler.postDelayed(rTilt, bonusIntervalSec * 1000L)
+        handler.postDelayed(rTilt, tiltInterval)
     }
 
     private fun cancelBonusSchedulers() {
@@ -389,10 +440,16 @@ class GameFragment : Fragment(R.layout.fragment_game) {
                 floatText("+$pts", view, 0xFFFF6B00.toInt())
             }
             type.toxic -> {
-                viewModel.combo = 0
-                viewModel.score += type.points
-                showScore()
-                floatText(type.points.toString(), view, 0xFFD32F2F.toInt())
+                if (challenge.ruleId == DailyChallenge.RULE_POISON_SAFE) {
+                    viewModel.score += 5
+                    showScore()
+                    floatText("+5", view, 0xFF388E3C.toInt())
+                } else {
+                    viewModel.combo = 0
+                    viewModel.score += type.points
+                    showScore()
+                    floatText(type.points.toString(), view, 0xFFD32F2F.toInt())
+                }
             }
             else -> {
                 val pts = earnedPoints(type)
@@ -400,13 +457,39 @@ class GameFragment : Fragment(R.layout.fragment_game) {
                 viewModel.score += pts
                 showScore()
                 floatText("+$pts", view, 0xFF388E3C.toInt())
+                registerChallengeKill(type, view)
             }
         }
     }
 
+    private fun registerChallengeKill(type: InsectType, view: View) {
+        if (!::tracker.isInitialized) return
+        tracker.registerKill(type)
+        if (tracker.isCompleted && !challengeDone) {
+            challengeDone = true
+            floatText("Испытание выполнено!", view, 0xFFFFD700.toInt())
+            viewLifecycleOwner.lifecycleScope.launch {
+                val dao = AppDatabase.get(requireContext()).dao()
+                dao.insertChallenge(
+                    ChallengeRecord(
+                        challenge.dateKey,
+                        System.currentTimeMillis(),
+                        challenge.targetType.name,
+                        challenge.targetCount,
+                        challenge.ruleId
+                    )
+                )
+                reloadHistory(dao)
+                updateChallengeText()
+            }
+        }
+        updateChallengeText()
+    }
+
     private fun miss(type: InsectType, view: View) {
         if (type.toxic || type.tiltBonus || type === InsectType.LADYBUG_SCORE) return
-        viewModel.combo = 0
+        val shield = challenge.ruleId == DailyChallenge.RULE_COMBO_SHIELD && !shieldUsed
+        if (shield) shieldUsed = true else viewModel.combo = 0
         val pen = (type.penalty * penaltyMult).roundToInt()
         if (pen == 0) return
         viewModel.score -= pen
@@ -415,11 +498,15 @@ class GameFragment : Fragment(R.layout.fragment_game) {
     }
 
     private fun earnedPoints(type: InsectType): Int =
-        kotlin.math.round(type.points * rewardMult * (1f + minOf(viewModel.combo, 10) * 0.1f)).toInt()
+        kotlin.math.round(
+            type.points * rewardMult * pointsMult * Scoring.comboMult(viewModel.combo, boosted)
+        ).toInt()
 
     private fun goldPoints(): Int {
         val base = (goldRate / 100.0).toInt().coerceAtLeast(1)
-        return kotlin.math.round(base * rewardMult * (1f + minOf(viewModel.combo, 10) * 0.1f)).toInt()
+        return kotlin.math.round(
+            base * rewardMult * pointsMult * Scoring.comboMult(viewModel.combo, boosted)
+        ).toInt()
     }
 
     private fun activateTiltMode() {
