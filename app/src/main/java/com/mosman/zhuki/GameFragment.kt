@@ -46,11 +46,11 @@ class GameFragment : Fragment(R.layout.fragment_game) {
     private var roundSec = 120
 
     private lateinit var challenge: DailyChallenge
-    private lateinit var tracker: ChallengeTracker
-    private var challengeDone = false
-    private var shieldUsed = false
+    private val trackers = mutableMapOf<String, ChallengeTracker>()
+    private val doneFlags = mutableMapOf<String, Boolean>()
     private var historyCount = 0
     private var historyStreak = 0
+    private var shieldUsed = false
 
     private val handler = Handler(Looper.getMainLooper())
     private var spawnRunnable: Runnable? = null
@@ -80,6 +80,9 @@ class GameFragment : Fragment(R.layout.fragment_game) {
     private val penaltyMult get() = 1f + d * 1f
     private val poisonChance get() = if (difficulty >= 4) d * 0.35f else 0f
 
+    private val currentPlayerName get() = Session.currentPlayer?.fullName ?: "Гость"
+    private val tracker get() = trackers.getOrPut(currentPlayerName) { ChallengeTracker(challenge) }
+    private val challengeDone get() = doneFlags[currentPlayerName] == true
     private val boosted get() = challengeDone
     private val ruleFast get() = ::challenge.isInitialized && challenge.ruleId == DailyChallenge.RULE_FAST_POINTS
     private val speedMult get() = (0.8f + d * 0.6f) * if (ruleFast) 1.2f else 1f
@@ -101,14 +104,6 @@ class GameFragment : Fragment(R.layout.fragment_game) {
             cal.get(Calendar.MONTH) + 1,
             cal.get(Calendar.DAY_OF_MONTH)
         )
-        tracker = ChallengeTracker(challenge)
-
-        viewLifecycleOwner.lifecycleScope.launch {
-            val dao = AppDatabase.get(requireContext()).dao()
-            challengeDone = dao.challengeByDate(challenge.dateKey) != null
-            reloadHistory(dao)
-            updateChallengeText()
-        }
 
         buttonStart.setOnClickListener { startRound() }
 
@@ -125,26 +120,18 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         showScore()
     }
 
-    private suspend fun reloadHistory(dao: AppDao) {
-        historyCount = dao.challengesDone()
-        val days = dao.challengeCompletedAt().map { it / 86_400_000L }.toSet()
-        historyStreak = DailyChallenge.streakDays(days, System.currentTimeMillis() / 86_400_000L)
-    }
-
-    private fun updateChallengeText() {
-        if (!::challenge.isInitialized) return
-        textChallenge.text = buildString {
-            append("Испытание дня: ${challenge.targetType.name} ×${challenge.targetCount} ")
-            append("(${tracker.progress}/${challenge.targetCount})\n")
-            append("Правило: ${challenge.ruleText}\n")
-            append(if (challengeDone) "Выполнено! Награда активна: усиленное комбо" else challenge.rewardText)
-            append("\nИстория: $historyCount дн., серия $historyStreak")
-        }
-    }
-
     override fun onResume() {
         super.onResume()
         tilt.register()
+        viewLifecycleOwner.lifecycleScope.launch {
+            val dao = AppDatabase.get(requireContext()).dao()
+            val name = currentPlayerName
+            if (!doneFlags.containsKey(name)) {
+                doneFlags[name] = dao.challengeByDate(challenge.dateKey, name) != null
+            }
+            reloadHistory(dao, name)
+            updateChallengeText()
+        }
         resumeGame()
     }
 
@@ -153,6 +140,23 @@ class GameFragment : Fragment(R.layout.fragment_game) {
         tilt.unregister()
         BugSound.stop()
         super.onPause()
+    }
+
+    private suspend fun reloadHistory(dao: AppDao, name: String) {
+        historyCount = dao.challengesDone(name)
+        val days = dao.challengeCompletedAt(name).map { it / 86_400_000L }.toSet()
+        historyStreak = DailyChallenge.streakDays(days, System.currentTimeMillis() / 86_400_000L)
+    }
+
+    private fun updateChallengeText() {
+        if (!::challenge.isInitialized) return
+        textChallenge.text = buildString {
+            append("Испытание дня ($currentPlayerName): ${challenge.targetType.name} ×${challenge.targetCount} ")
+            append("(${tracker.progress}/${challenge.targetCount})\n")
+            append("Правило: ${challenge.ruleText}\n")
+            append(if (challengeDone) "Выполнено! Награда активна: усиленное комбо" else challenge.rewardText)
+            append("\nИстория: $historyCount дн., серия $historyStreak")
+        }
     }
 
     private fun pauseGame() {
@@ -463,23 +467,25 @@ class GameFragment : Fragment(R.layout.fragment_game) {
     }
 
     private fun registerChallengeKill(type: InsectType, view: View) {
-        if (!::tracker.isInitialized) return
-        tracker.registerKill(type)
-        if (tracker.isCompleted && !challengeDone) {
-            challengeDone = true
+        val t = tracker
+        t.registerKill(type)
+        if (t.isCompleted && !challengeDone) {
+            val name = currentPlayerName
+            doneFlags[name] = true
             floatText("Испытание выполнено!", view, 0xFFFFD700.toInt())
             viewLifecycleOwner.lifecycleScope.launch {
                 val dao = AppDatabase.get(requireContext()).dao()
                 dao.insertChallenge(
                     ChallengeRecord(
                         challenge.dateKey,
+                        name,
                         System.currentTimeMillis(),
                         challenge.targetType.name,
                         challenge.targetCount,
                         challenge.ruleId
                     )
                 )
-                reloadHistory(dao)
+                reloadHistory(dao, name)
                 updateChallengeText()
             }
         }

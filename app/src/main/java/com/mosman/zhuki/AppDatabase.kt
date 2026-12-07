@@ -26,9 +26,10 @@ data class RecordEntity(
     val dateMillis: Long
 )
 
-@Entity(tableName = "challenges")
+@Entity(tableName = "challenges", primaryKeys = ["dateKey", "playerName"])
 data class ChallengeRecord(
-    @PrimaryKey val dateKey: Int,
+    val dateKey: Int,
+    val playerName: String,
     val completedAt: Long,
     val targetName: String,
     val targetCount: Int,
@@ -39,11 +40,29 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE IF NOT EXISTS challenges (" +
-                    "dateKey INTEGER PRIMARY KEY NOT NULL, " +
+                    "dateKey INTEGER NOT NULL, " +
+                    "playerName TEXT NOT NULL, " +
                     "completedAt INTEGER NOT NULL, " +
                     "targetName TEXT NOT NULL, " +
                     "targetCount INTEGER NOT NULL, " +
-                    "ruleId INTEGER NOT NULL)"
+                    "ruleId INTEGER NOT NULL, " +
+                    "PRIMARY KEY(dateKey, playerName))"
+        )
+    }
+}
+
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("DROP TABLE IF EXISTS challenges")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS challenges (" +
+                    "dateKey INTEGER NOT NULL, " +
+                    "playerName TEXT NOT NULL, " +
+                    "completedAt INTEGER NOT NULL, " +
+                    "targetName TEXT NOT NULL, " +
+                    "targetCount INTEGER NOT NULL, " +
+                    "ruleId INTEGER NOT NULL, " +
+                    "PRIMARY KEY(dateKey, playerName))"
         )
     }
 }
@@ -90,19 +109,19 @@ interface AppDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertChallenge(rec: ChallengeRecord)
 
-    @Query("SELECT * FROM challenges WHERE dateKey = :key")
-    suspend fun challengeByDate(key: Int): ChallengeRecord?
+    @Query("SELECT * FROM challenges WHERE dateKey = :key AND playerName = :name LIMIT 1")
+    suspend fun challengeByDate(key: Int, name: String): ChallengeRecord?
 
-    @Query("SELECT completedAt FROM challenges")
-    suspend fun challengeCompletedAt(): List<Long>
+    @Query("SELECT completedAt FROM challenges WHERE playerName = :name")
+    suspend fun challengeCompletedAt(name: String): List<Long>
 
-    @Query("SELECT COUNT(*) FROM challenges")
-    suspend fun challengesDone(): Int
+    @Query("SELECT COUNT(*) FROM challenges WHERE playerName = :name")
+    suspend fun challengesDone(name: String): Int
 }
 
 @Database(
     entities = [PlayerEntity::class, RecordEntity::class, ChallengeRecord::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -112,7 +131,7 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile private var instance: AppDatabase? = null
         fun get(context: Context): AppDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "zhuki.db")
-                .addMigrations(MIGRATION_2_3)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                 .fallbackToDestructiveMigration()
                 .build().also { instance = it }
         }
